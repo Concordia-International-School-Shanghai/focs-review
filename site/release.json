@@ -1,10 +1,10 @@
 {
-  "bankVersion": "2026.11.18",
-  "build": "2026.11.18-focs-unit4.1",
+  "bankVersion": "2026.12.01",
+  "build": "2026.12.01-focs-u4-practice.1",
   "course": "focs",
   "formatVersion": 1,
-  "htmlSha256": "a2e538154900c570645797b5d8822accedb8e20fee998f6a9e0e9a2a8a4c6862",
-  "offlineZip": "offline/2026.11.18-focs-unit4.1/focs-review.zip",
-  "offlineZipSha256": "2203e186d2d9f2561310c0631f31410be0ca90634d11d4dab7114a729a19146c",
-  "releaseSequence": 8
+  "htmlSha256": "67aead76d9260038625b583314c7472bd0e48e10df36e4ba02ef30179311c6dd",
+  "offlineZip": "offline/2026.12.01-focs-u4-practice.1/focs-review.zip",
+  "offlineZipSha256": "344d14c59c2e2bfe350de4bccc56f3172b6af95a80652749b28a5bcef7414912",
+  "releaseSequence": 9
 }
