@@ -287,6 +287,42 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
 .free-response-solution { margin-top: 1.2rem; border-top: 2px solid #cbd3dc; }
 .free-response-criterion { padding: .5rem 0; border-top: 1px solid #cbd3dc; }
 
+/* My progress: assignment coverage and topic evidence are distinct, read-only views. */
+.assignment-heading { display: flex; align-items: baseline; gap: .5rem 1rem; flex-wrap: wrap; }
+.assignment-heading h3, .topic-progress h3 { margin: 0; font-size: 1.2rem; }
+.assignment-status { color: var(--accent); font-weight: 650; font-size: .9rem; }
+.progress-metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); margin: .8rem 0 .45rem; gap: 0 1rem; }
+.mixed-set-progress h4 { margin: .55rem 0 0; }
+.mixed-set-progress + .mixed-set-progress { border-top: 1px solid var(--line); margin-top: .75rem; padding-top: .3rem; }
+.mixed-set-progress .progress-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); margin-top: .35rem; }
+.progress-metrics > .metric { display: grid; grid-template-rows: subgrid; grid-row: span 2; align-content: start; }
+.progress-metrics .metric-label { color: var(--muted); font-size: .875rem; }
+.progress-metrics .metric-value { margin: .1rem 0 0; font-size: 1.4rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.assignment-scope { border-top: 1px solid var(--line); padding-top: .6rem; margin: .6rem 0 .3rem; }
+.written-progress summary, .progress-focus summary { cursor: pointer; color: var(--accent); padding: .3rem 0; }
+.topic-progress > .meta { margin: .25rem 0 .75rem; }
+.progress-unit { border-top: 1px solid var(--line); }
+.progress-unit > summary, .progress-topic > summary { display: list-item; cursor: pointer; padding: .65rem .2rem; scroll-margin-top: .5rem; }
+.progress-unit > summary::marker, .progress-topic > summary::marker { color: var(--accent); }
+.unit-note, .topic-empty { color: var(--muted); font-size: .875rem; font-weight: 400; margin-left: .65rem; }
+.progress-topic { margin-left: 1rem; border-top: 1px solid var(--line); }
+.topic-name { font-weight: 600; }
+.topic-misses { display: block; color: var(--muted); font-size: .875rem; margin: .2rem 0 0 1rem; }
+.progress-metrics.compact { margin: .25rem 0 0 1rem; }
+.progress-metrics.compact .metric-label { font-size: .875rem; }
+.progress-metrics.compact .metric-value { font-size: 1rem; margin: 0; }
+.source-result { padding: .5rem .75rem; margin: 0 0 .25rem 1rem; border-left: 2px solid var(--line); }
+.source-result .compact { margin-left: 0; }
+.topic-recall, .progress-focus { margin: .4rem 0 .5rem 1rem; font-size: .95rem; }
+.topic-progress summary:focus-visible, .written-progress summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media(max-width: 580px) {
+  .progress-metrics { column-gap: .55rem; }
+  .progress-metrics .metric-value { font-size: 1.15rem; }
+  .progress-topic { margin-left: .35rem; }
+  .topic-empty { display: block; margin-left: 1rem; }
+  .source-result { margin-left: .5rem; }
+}
+
 /* Practice-only spacing. Home, histories and written work stay unchanged. */
 .flashcard-panel, .mcq-panel { padding-top: .5rem; }
 .session-header .session-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem 1rem; }
@@ -1411,7 +1447,86 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
     return out;
   }
 
+  // Read-only index of submitted results. A session-only backup is evidence of
+  // a submission, not proof that the first answer in that file was the first try.
+  function answerLedger(items, data) {
+    var byId = new Map(items.map(i => [i.id, i])), histories = new Map();
+    var mcq = typeof module !== 'undefined' && module.exports ? require('./mcq-sessions') : globalThis.McqSessions;
+    var fullHistory = mcq.historyEvidence(data);
+    function key(a) { return a.itemId + '|' + a.ts; }
+    function record(a) {
+      var it = a && byId.get(a.itemId);
+      if (!it || (typeof a.correct !== 'boolean' && !a.choiceId && !Number.isInteger(a.choiceIndex))) return;
+      var h = histories.get(it.id) || { rows: new Map(), unversioned: false };
+      histories.set(it.id, h);
+      if (a.itemVersion == null) { h.unversioned = true; return; }
+      if (a.itemVersion !== itemVersion(it)) return;
+      var k = a.id || key(a) + '|' + a.correct;
+      if (!h.rows.has(k)) h.rows.set(k, { a: a, partial: !fullHistory(a), at: Date.parse(a.ts) });
+    }
+    (data.mcqAttempts || []).forEach(record);
+    (data.sessions || []).forEach(s => (s.attempts || []).forEach(record));
+    (data.mcqRuns || []).forEach(r => ((r.view || {}).attempts || []).forEach(record));
+    var index = new Map();
+    histories.forEach((h, id) => {
+      var rows = Array.from(h.rows.values());
+      if (!rows.length) { if (h.unversioned) index.set(id, { unknownVersion: true }); return; }
+      var undated = rows.filter(r => !Number.isFinite(r.at)), dated = rows.filter(r => Number.isFinite(r.at));
+      function edge(first) {
+        var times = dated.map(r => r.at), when = first ? Math.min(...times) : Math.max(...times);
+        var candidates = undated.concat(dated.filter(r => r.at === when));
+        if (first && (h.unversioned || candidates.some(r => r.partial || !Number.isFinite(r.at)))) return null;
+        var outcomes = new Set(candidates.map(r => r.a.correct));
+        return outcomes.size === 1 && typeof candidates[0].a.correct === 'boolean' ? candidates[0].a.correct : null;
+      }
+      index.set(id, { answered: true, first: edge(true), latest: edge(false) });
+    });
+    return index;
+  }
+
+  function questionCounts(ids, index) {
+    var out = { pool: 0, answered: 0, first: 0, latest: 0, firstUnknown: 0, latestUnknown: 0, unknownVersion: 0 };
+    new Set(ids).forEach(id => {
+      out.pool++;
+      var h = index.get(id);
+      if (!h) return;
+      if (h.unknownVersion) { out.unknownVersion++; return; }
+      out.answered++;
+      ['first','latest'].forEach(k => { if (h[k] == null) out[k+'Unknown']++; else if (h[k]) out[k]++; });
+    });
+    return out;
+  }
+
+  // Match the captured run, not the size of a topic pool or another route.
+  function assignedSet(data, route, routeId) {
+    var records = new Map();
+    function result(attempts, reported) {
+      var byQuestion = new Map();
+      attempts.forEach(a => {
+        if (!a || !a.itemId) return;
+        var value = typeof a.correct === 'boolean' ? a.correct : null;
+        if (byQuestion.has(a.itemId) && byQuestion.get(a.itemId) !== value) value = null;
+        byQuestion.set(a.itemId, value);
+      });
+      var values = Array.from(byQuestion.values()), answered = Math.max(values.length, reported || 0);
+      return { answered: answered, correct: values.length === answered && !values.includes(null)
+        ? values.filter(Boolean).length : null };
+    }
+    (data.sessions || []).filter(s => s.route === route && s.routeId === routeId && s.summary).forEach(s => {
+      var attempts = s.attempts || [];
+      records.set(s.id || s.completedAt, { status: 'completed', at: s.completedAt, attempts: attempts,
+        ids: attempts.map(a => a.itemId), ...result(attempts, s.summary.answered) });
+    });
+    (data.mcqRuns || []).filter(r => r.context.route === route && r.context.routeId === routeId).forEach(r => {
+      var completion = records.get(r.id), attempts = r.view.attempts;
+      records.set(r.id, { status: completion ? 'completed' : r.status, at: completion ? completion.at : r.updatedAt || r.createdAt, run: r,
+        ids: r.originalQueue.map(q => q.itemId), ...result(attempts.concat(completion ? completion.attempts : []), completion && completion.answered) });
+    });
+    return Array.from(records.values()).sort((a,b) => b.at.localeCompare(a.at));
+  }
+
   return {
+    answerLedger, questionCounts, assignedSet,
     itemVersion,
     isAnsweredCurrentVersion,
     answeredIds,
@@ -2173,6 +2288,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
     dailyRemaining,
     sessionCodeIds,
     recentMisses,
+    lastRatingWasMiss,
     followUpFlashcardIds,
     mcqPool,
     servableMcq,
@@ -2191,7 +2307,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
 /* FoCS release identity and visible marker; content and progress versions are separate. */
 (function (root) {
   'use strict';
-  var info = { id: '2026.12.01-focs-u4-practice.1', releaseSequence: 9 };
+  var info = { id: '2026.12.10-topic-progress.1', releaseSequence: 10 };
   if (typeof module !== 'undefined' && module.exports) module.exports = info;
   else root.AppBuild = info;
   if (typeof document !== 'undefined') {
@@ -2804,7 +2920,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
   function number(x) { return Number.isSafeInteger(x) && x >= 0; }
   function scheduled(r) { return r.route === 'daily' || r.route === 'extra'; }
   function key(c) { return JSON.stringify([c.route, c.date || null, c.roundSessionId || null,
-    c.label || null, c.pathwayId || null, c.ids || []]); }
+    c.label || null, c.pathwayId || null, c.ids || []].concat(c.assignmentCode ? [c.assignmentCode] : [])); }
   function find(list, id) { return (list || []).find(function (r) { return r.id === id; }) || null; }
   function active(list, context) {
     return (list || []).filter(function (r) { return r.status === 'active' && (!context || key(r.context) === key(context)); });
@@ -2873,6 +2989,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
       label: typeof value.context.label === 'string' ? value.context.label : null,
       pathwayId: typeof value.context.pathwayId === 'string' ? value.context.pathwayId : null,
       ids: strings(value.context.ids) ? value.context.ids.slice() : [] };
+    if (value.context.assignmentCode) run.context.assignmentCode = value.context.assignmentCode;
     run.view = snapshot(v); run.view.runId = run.id;
     run.view.adhocLabel = run.context.label;
     run.view.sessionType = scheduled(run) ? null : run.route;
@@ -3049,6 +3166,33 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
     return Array.from(byId.values()).sort(function (a, b) { return a.id.localeCompare(b.id); });
   }
   function attemptKey(a) { return a.id ? 'id:' + a.id : 'legacy:' + a.itemId + '|' + a.ts; }
+  // A session snapshot knows its answers but cannot establish the student's first try.
+  // Match stable IDs; use a dated fallback only when one of the copies lacks an ID.
+  function attemptMatcher(rows) {
+    var ids = new Set(), dated = new Set(), noId = new Set();
+    function alias(a) { return JSON.stringify([a.itemId, a.itemVersion, a.ts, a.correct]); }
+    rows.forEach(function (a) {
+      if (!a || !a.itemId) return;
+      if (a.id) ids.add(a.id);
+      if (a.ts) { dated.add(alias(a)); if (!a.id) noId.add(alias(a)); }
+    });
+    return function (a) { return !!(a.id && ids.has(a.id) || a.ts && (a.id ? noId : dated).has(alias(a))); };
+  }
+  function historyEvidence() {
+    var full = [];
+    Array.from(arguments).forEach(function (p) {
+      var marked = Array.isArray(p.mcqSessionOnly) ? new Set(p.mcqSessionOnly) : null;
+      var archive = marked ? null : attemptMatcher((p.legacyMcqEvidence || []).flatMap(e => (e.payload || {}).attempts || []));
+      (p.mcqAttempts || []).forEach(function (a) {
+        if (a && a.itemId && !(marked ? marked.has(attemptKey(a)) : archive(a))) full.push(a);
+      });
+    });
+    return attemptMatcher(full);
+  }
+  function sessionOnlyKeys(data, full) {
+    full = full || historyEvidence(data);
+    return (data.mcqAttempts || []).filter(a => a && a.itemId && !full(a)).map(attemptKey);
+  }
   function mergeAttempts(local, incoming) {
     var seen = new Set(), legacy = new Set(), out = [];
     // A legacy copy of a new attempt (ID stripped by an older writer) still deduplicates.
@@ -3125,6 +3269,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
   }
   return { context: context, key: key, create: create, touch: touch, close: close, end: end, find: find, active: active,
     read: read, merge: merge, resolveContext: resolveContext, mergeAttempts: mergeAttempts, mergeCompleted: mergeCompleted,
+    historyEvidence: historyEvidence, sessionOnlyKeys: sessionOnlyKeys,
     reconcile: reconcile, complete: complete, summary: summary };
 });
 
@@ -3228,9 +3373,16 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     }));
   }
   function validate(p, identity) {
-    if (!object(p) || !Number.isInteger(p.v) || p.v < 1 || p.v > 8) throw Error('Unsupported progress payload version. Keep this file and use a compatible app.');
+    var maxVersion = identity.courseId === 'apcsa' && globalThis.ApAssignments ? 9 : 8;
+    if (!object(p) || !Number.isInteger(p.v) || p.v < 1 || p.v > maxVersion) throw Error('Unsupported progress payload version. Keep this file and use a compatible app.');
     if (p.courseId && p.courseId !== identity.courseId) throw Error('Different course identity.');
     if ((p.v >= 7 || p.studentId != null) && p.studentId !== identity.studentId) throw Error('Different student identity.');
+    if (p.v < 9 && ((Array.isArray(p.flashRuns) && p.flashRuns.some(r => r && r.context && r.context.assignmentCode != null)) ||
+        (Array.isArray(p.mcqRuns) && p.mcqRuns.some(r => r && r.context && r.context.route === 'ap-assigned'))))
+      throw Error('AP assignments require a v9 AP backup.');
+    if (p.mcqSessionOnly !== undefined && (!Array.isArray(p.mcqSessionOnly) ||
+        !p.mcqSessionOnly.every(k => typeof k === 'string' && /^(id|legacy):.+/.test(k))))
+      throw Error('Invalid session-only answer references.');
     if (p.v < 7) return;
     if (p.courseId !== identity.courseId || p.app !== identity.courseId + '_review') throw Error('Invalid course/app identity.');
     if (!Array.isArray(p.state)) throw Error('Invalid scheduling-state array.');
@@ -3503,7 +3655,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
 
   // The progress payload version (data.v). Never the wrapper's v, which is
   // the signing key id.
-  var PAYLOAD_VERSION = 8;
+  var PAYLOAD_VERSION = root.ApAssignments ? 9 : 8;
   var SESSION_TYPES = ['daily', 'extra', 'session-code', 'practice-now', 'targeted-review'];
   var DEVICE_ID_RE = /^[0-9a-z]{6,32}$/;
 
@@ -3784,6 +3936,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       root.CourseProgress.validate(d.courseProgress, id);
       root.CourseProgress.validateContent(d.courseProgress, ctx && ctx.courseResource);
     }
+    if (root.ApAssignments) root.ApAssignments.checkLinks(d.flashRuns, d.mcqRuns);
     d.progressVersion = PAYLOAD_VERSION;
     d.studentId = id;
     d.settings = d.settings || { typeAnswer: true };
@@ -3909,6 +4062,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       flashRuns: JSON.parse(JSON.stringify(d.flashRuns || [])),
       dailyTotals: d.dailyTotals,
       mcqAttempts: d.mcqAttempts,
+      mcqSessionOnly: Mcq.sessionOnlyKeys(d),
       mcqSessions: d.sessions,
       mcqRuns: JSON.parse(JSON.stringify(d.mcqRuns || [])),
       targetedReviewSnapshots: Records.targeted(d),
@@ -3944,6 +4098,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // ctx: { itemById, courseSeq, frontier }
   // Returns counts of what the merge added.
   function mergeProgress(d, p, ctx) {
+    var fullHistory = Mcq.historyEvidence(d, p);
     Records.merge(d, p);
     if (p.courseProgress) d.courseProgress = root.CourseProgress.merge(d.courseProgress, p.courseProgress, d.studentId);
     // Merge the new status independently, before the legacy OR merge can
@@ -3971,6 +4126,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     d.mcqRuns.forEach(function (r) {
       d.mcqAttempts = Mcq.mergeAttempts(d.mcqAttempts, r.view.attempts);
     });
+    d.mcqSessionOnly = Mcq.sessionOnlyKeys(d, fullHistory);
     var attemptsAdded = d.mcqAttempts.length - oldAttempts;
 
     Object.keys(p.dailyTotals || {}).forEach(function (day) {
@@ -4044,6 +4200,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // Returns { migrated: [migrationId], legacy: [copy], log: [entry], counts }.
   function importProgress(d, p, env) {
     Records.validate(p, { courseId: env.courseId, studentId: d.studentId });
+    if (root.ApAssignments) root.ApAssignments.checkLinks(p.flashRuns, p.mcqRuns, d.flashRuns);
     Records.conflicts(d.flashReviews, p.reviews, 'review', function (r) { return r.id; });
     Records.conflicts(d.mcqAttempts, p.mcqAttempts, 'answer', function (r) { return r.id || (r.itemId && r.ts ? r.itemId + ':' + r.ts : null); });
     if (p.v >= 7) {
@@ -4063,6 +4220,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     }
     var mig = Mig.migratePayload(p, env);
     var counts = mergeProgress(d, p, env);
+    if (root.ApAssignments) root.ApAssignments.checkLinks(d.flashRuns, d.mcqRuns);
     applyDeckToggles(d, env.manifest, env.items);
     return { migrated: mig.ran, legacy: mig.legacy, log: mig.log, counts: counts };
   }
@@ -4459,6 +4617,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   var Assessment = window.Assessment;
   var FreeResponse = window.FreeResponse;
   var Mcq = window.McqSessions;
+  var Assign = window.ApAssignments;
   var practiceEl = document.getElementById('free-response-practice');
   var FREE_RESPONSE = practiceEl && practiceEl.textContent.trim()
     ? JSON.parse(practiceEl.textContent) : null;
@@ -4761,6 +4920,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         opened.cleanupRemoved.length + ' card record(s) it was expected to keep: ' +
         opened.cleanupRemoved.join(', ') + '. The legacy copy on this device still holds them.');
     }
+    reconcileImportedMixedSets(opened.data);
     return opened.data;
   }
 
@@ -4945,6 +5105,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     var v = view.name;
     if (v === 'setup') appEl.appendChild(renderSetup());
     else if (v === 'home') appEl.appendChild(renderHome());
+    else if (v === 'assignment' && Assign) appEl.appendChild(assignmentPreview(view.code));
     else if (v === 'flash') appEl.appendChild(renderFlash());
     else if (v === 'flashSaved') appEl.appendChild(renderSavedFlash());
     else if (v === 'flashDone') appEl.appendChild(renderSessionDone('Flashcard revision', view.summary));
@@ -4954,7 +5115,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     else if (v === 'sessions') appEl.appendChild(renderSessions());
     else if (v === 'pace') appEl.appendChild(renderPace());
     else if (v === 'myprogress') appEl.appendChild(renderMyProgress());
-    else if (v === 'understanding') appEl.appendChild(renderUnderstanding());
+    else if (v === 'understanding') appEl.appendChild(renderMyProgress());
     else if (v === 'mcq') appEl.appendChild(renderMcq());
     else if (v === 'mcqDone') appEl.appendChild(renderMcqDone(view.summary));
     else if (v === 'manage') appEl.appendChild(renderManage());
@@ -5014,42 +5175,21 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   }
 
   function renderPacingReminder() {
-    var coverageTarget = C.pacingRecommendation(BANK.courseConfig, data.frontier, COURSE_SEQ);
-    var recommendation = BANK.courseConfig && BANK.courseConfig.pacingRecommendation;
-    var checklist = recommendation && recommendation.assessmentChecklist;
-    var needsReview = checklist && data.frontier === recommendation.topic &&
-      Object.keys(checklist).some(function (id) {
-        var milestone = (data.assessmentMilestones || {})[id];
-        return checklist[id] && (!milestone || milestone.completed !== true || milestone.needsConfirmation);
-      });
-    var target = coverageTarget || (needsReview ? recommendation : null);
+    var target = C.pacingRecommendation(BANK.courseConfig, data.frontier, COURSE_SEQ);
     if (!target) return null;
     var key = JSON.stringify([studentId, target.topic]);
     if (pacingReminderDismissed[key]) return null;
     function restoreFocus(event) {
       if (event.detail === 0) document.querySelector('.class-setup .review-settings').focus({ preventScroll: true });
     }
-    var timing = target.classTiming ? 'After your ' + target.classTiming : 'After your class finishes Topic ' + target.topic;
-    var message = 'Your Covered through is ' + data.frontier + '. ';
-    if (coverageTarget) {
-      message += target.classTiming
-        ? timing + ', set it to ' + target.topic + ' if your section has finished that topic.'
-        : 'Has your class finished the ' + target.lesson + ' lesson?';
-    } else {
-      message += timing + ', review which assessments you have completed. No coverage change is needed.';
-    }
     return el('aside', { class: 'pacing-reminder', 'aria-label': 'Class pacing' }, [
-      el('p', { text: message }),
+      el('p', { text: 'Your Covered through is ' + data.frontier + '. Has your class finished the ' +
+        target.lesson + ' lesson?' }),
       el('div', { class: 'pacing-actions' }, [
-        coverageTarget ? el('button', { class: 'primary', text: 'Set to ' + target.topic, onClick: function (event) {
+        el('button', { class: 'primary', text: 'Set to ' + target.topic, onClick: function (event) {
           setCoveredThrough(target.topic);
           restoreFocus(event);
-        } }) : null,
-        checklist ? el('button', { text: 'Review assessments', onClick: function () {
-          go('manage');
-          var guide = document.getElementById('class-pacing-assessments');
-          if (guide) guide.focus();
-        } }) : null,
+        } }),
         el('button', { text: 'Not yet', onClick: function (event) {
           pacingReminderDismissed[key] = true;
           render();
@@ -5154,16 +5294,119 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // -------------------------------------------------------------------------
   // Home dashboard
   // -------------------------------------------------------------------------
+  function renderUnit4Progress(ledger) {
+    var spec = BANK.focsU4Practice, P = window.Progress;
+    var sets = P.assignedSet(data, FoCSU4.route, spec.routeId);
+    var last = sets[0], all = spec.groups.flatMap(g => g.itemIds);
+    var coverage = P.questionCounts(all, ledger);
+    var groups = spec.groups.filter(g => g.itemIds.some(id => (ledger.get(id) || {}).answered)).length;
+    var completed = sets.find(s => s.status === 'completed' && s.answered === spec.sessionSize);
+    var active = sets.filter(s => s.status === 'active' && s.run);
+    function setRow(s, label) {
+      var hold = u4CoverageHold(s.run);
+      return el('section', { class: 'mixed-set-progress', 'aria-label': label }, [
+        el('h4', { text: label }),
+        progressMetrics([['Answered in this set', fraction(s.answered, spec.sessionSize)],
+          ['Correct in this set', !s.answered ? 'No answers yet' : s.correct == null ? 'Unavailable' : fraction(s.correct, s.answered)]]),
+        hold ? el('p', { class: 'meta', text: hold }) : s.status === 'active' ? el('button', { text: 'Resume mixed set · ' + fraction(s.answered, spec.sessionSize) + ' answered',
+          onClick: () => resumeMcq(s.run) }) : null
+      ]);
+    }
+    var attempted = 0, checked = 0, partial = 0, written = data.courseProgress || {};
+    spec.recommendedWrittenTaskIds.forEach(id => {
+      var task = FREE_RESPONSE.tasks.find(t => t.id === id && t.status === 'active');
+      if (!task) return;
+      var tries = (written.attempts || []).filter(a => a.taskId === id && a.taskVersion === task.version);
+      if (tries.length) attempted++;
+      var evidence = tries.map(a => {
+        var rated = new Set((written.selfRatings || []).filter(r => r.attemptId === a.id).map(r => r.criterionId));
+        return task.rubric.filter(c => rated.has(c.id)).length;
+      });
+      if (task.rubric.length && evidence.includes(task.rubric.length)) checked++;
+      else if (evidence.some(n => n > 0)) partial++;
+    });
+    var count = spec.recommendedWrittenTaskIds.length;
+    return el('section', { class: 'panel assignment-progress', 'aria-labelledby': 'assignment-title' }, [
+      el('div', { class: 'assignment-heading' }, [el('h3', { id: 'assignment-title', text: 'Unit 4 mixed set' }),
+        el('span', { class: 'assignment-status', text: completed ? 'Set completed' : active.length ? 'In progress' : last ? 'Session closed' : 'Not started' })]),
+      completed ? setRow(completed, 'Last completed set') : null,
+      ...active.map((s,i) => setRow(s, completed ? 'Additional set in progress' + (active.length > 1 ? ' (' + (i + 1) + ')' : '') :
+        active.length === 1 ? 'Current set' : 'Unfinished set ' + (i + 1))),
+      !completed && !active.length && last ? setRow(last, 'Last session') : null,
+      !last ? el('p', { text: 'Each mixed set contains one question from each of the ' + spec.groups.length + ' groups.' }) : null,
+      el('p', { class: 'assignment-scope', text: 'Unit 4 bank: ' + fraction(coverage.answered, all.length) +
+        ' distinct questions answered · ' + fraction(groups, spec.groups.length) + ' groups practiced' }),
+      el('details', { class: 'written-progress' }, [
+        el('summary', { text: 'Recommended written tasks: ' + fraction(attempted, count) + ' attempted · ' + fraction(checked, count) + ' self-checked' }),
+        el('p', { class: 'meta', text: 'Attempted means compared with the sample. Self-checked means every rubric criterion was rated on one compared attempt. Drafts are not counted.' +
+          (partial ? ' Partial self-checks: ' + partial + '.' : '') })
+      ])
+    ]);
+  }
+
   function u4Context() {
     var spec = BANK.focsU4Practice;
     return Mcq.context({ route: FoCSU4.route, routeId: spec.routeId, moduleId: spec.moduleId,
       filter: 'all', sessionSize: spec.sessionSize });
   }
 
+  function u4CoverageReached() {
+    return C.isEligible({ status: 'active', topic: BANK.focsU4Practice.releaseAfter }, frontier(), COURSE_SEQ);
+  }
+
   function u4MixedItems() {
-    var spec = BANK.focsU4Practice;
-    if (!C.isEligible({ status: 'active', topic: spec.releaseAfter }, frontier(), COURSE_SEQ)) return [];
-    return Routes.servableMcq(ITEMS_ALL, mcqContext());
+    return u4CoverageReached() ? Routes.servableMcq(ITEMS_ALL, mcqContext()) : [];
+  }
+
+  function atLesson(lesson) {
+    return { courseId: 'focs', frontier: lesson, seq: COURSE_SEQ };
+  }
+
+  function validMixedAtRelease(run) {
+    var spec = BANK.focsU4Practice, captured = run.originalQueue.map(q => ITEM_BY_ID[q.itemId]);
+    return FoCSU4.validCaptured(spec, run, Routes.servableMcq(captured, atLesson(spec.releaseAfter)));
+  }
+
+  function reconcileImportedMixedSets(profile) {
+    (profile.mcqRuns || []).forEach(function (r) {
+      if (r.status !== 'active' || r.context.route !== FoCSU4.route || validMixedAtRelease(r)) return;
+      Mcq.close(r, 'unavailable', new Date().toISOString());
+      if (profile.mcqResumeId === r.id) profile.mcqResumeId = null;
+    });
+  }
+
+  // A lower frontier pauses the captured queue; it is not a content revision.
+  function u4CoverageHold(run) {
+    if (!run || run.status !== 'active') return null;
+    var required = null, ctx = run.context;
+    if (ctx.route === FoCSU4.route) {
+      if (!validMixedAtRelease(run)) return 'This saved set is outdated. Its recorded answers are kept.';
+      required = BANK.focsU4Practice.releaseAfter;
+    } else if (ctx.route === 'curated-first-pass') {
+      var route = Routes.practiceRoute(BANK, ctx.routeId, atLesson(frontier()));
+      if (!route || !Routes.curatedRunMatches(run, Routes.curatedFirstPass(BANK, route.id, atLesson(route.releaseAfter), FREE_RESPONSE))) return null;
+      required = route.releaseAfter;
+    } else {
+      var end = COURSE_SEQ[COURSE_SEQ.length - 1];
+      run.view.queue.slice(run.view.idx).forEach(function (id) {
+        var it = ITEM_BY_ID[id];
+        if (!it || it.version !== run.versions[id] || !Routes.servableMcq([it], atLesson(end)).length) return;
+        [it.topic, it.releaseAfter].forEach(function (t) {
+          if (COURSE_SEQ.indexOf(t) > COURSE_SEQ.indexOf(required)) required = t;
+        });
+      });
+    }
+    return required && COURSE_SEQ.indexOf(frontier()) < COURSE_SEQ.indexOf(required) ? 'Available again at ' + required : null;
+  }
+
+  function canKeepFocsSession(run) {
+    if (!run || run.status !== 'active' || u4CoverageHold(run)) return false;
+    if (run.context.route === 'curated-first-pass') return Routes.curatedRunMatches(run, firstPass(run.context.routeId));
+    if (run.context.route === FoCSU4.route) return u4Captured(run);
+    return run.view.submitted || run.view.queue.slice(run.view.idx).some(function (id) {
+      var it = ITEM_BY_ID[id];
+      return it && it.version === run.versions[id] && Routes.servableMcq([it], mcqContext()).length;
+    });
   }
 
   function u4Captured(run) {
@@ -5225,6 +5468,10 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     frag.appendChild(classSetup());
     var pacingReminder = renderPacingReminder();
     if (pacingReminder) frag.appendChild(pacingReminder);
+    if (Assign) data.flashRuns.filter(r => r.context.assignmentCode).forEach(function (r) {
+      var child = assignmentChild(r);
+      if (!child || child.status === 'active') frag.appendChild(assignmentControls(r.context.assignmentCode, r));
+    });
 
     if (previewActive) {
       frag.appendChild(el('div', { class: 'panel preview-panel' }, [
@@ -5318,7 +5565,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     }
     if (anyCards) {
       reconcileFlashRunAvailability();
-      FlashRuns.active(data.flashRuns).forEach(function (run) { flashPanel.appendChild(savedFlashControls(run)); });
+      FlashRuns.active(data.flashRuns).filter(r => !r.context.assignmentCode).forEach(function (run) { flashPanel.appendChild(savedFlashControls(run)); });
       // Ad hoc session runner (spec update 1, Part 2), collapsed until a
       // teacher actually hands out codes; the capability stays intact as the
       // eventual delivery vehicle for misconception resurfacing.
@@ -5345,12 +5592,6 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     var moduleGroups = window.Progress.modulesWithItems(mcqAll, BANK.catalog);
     var unit4 = renderUnit4Practice(mcqAll);
     if (unit4) mcqPanel.appendChild(unit4);
-    if (window.ApIteration && BANK.iterationPractice) {
-      mcqPanel.appendChild(window.ApIteration.panel(el, BANK.iterationPractice, function (name) {
-        startMcq([], { route: window.ApIteration.route, routeId: name, moduleId: 'u2b',
-          filter: name === 'topic' ? 'tc' : 'pc', sessionSize: 'all' });
-      }));
-    }
     if (window.FoCSU3 && moduleGroups.some(function (g) { return g.module.id === 'u3'; })) {
       mcqPanel.appendChild(el('p', { text: window.FoCSU3.objectiveInstruction }));
     }
@@ -5374,13 +5615,23 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       mcqPanel.appendChild(row);
     });
     Mcq.active(data.mcqRuns).forEach(function (run) {
-      mcqPanel.appendChild(savedMcqControls(run));
+      if (run.context.route !== 'ap-assigned') mcqPanel.appendChild(savedMcqControls(run));
     });
     if (moduleGroups.length === 0) {
       mcqPanel.appendChild(el('div', { class: 'notice', text: 'No multiple choice questions are available yet. Modules turn on automatically as questions are activated in the bank.' }));
     } else {
       mcqPanel.appendChild(el('p', { class: 'muted', text: 'Pick a module to practice. Questions are grouped by topic.' }));
       moduleGroups.forEach(function (group) {
+        if (group.module.id === 'u2b' && window.ApIteration && BANK.iterationPractice) {
+          mcqPanel.appendChild(window.ApIteration.moduleRow(el, BANK.iterationPractice, answeredMcq,
+            function (set, pending) {
+              if (pending) { resumeMcq(pending); return; }
+              startMcq([], { route: window.ApIteration.route, routeId: set, moduleId: group.module.id,
+                filter: set === 'topic' ? 'tc' : 'pc', sessionSize: 'all' });
+            }, function () { go('mcqModule', { moduleId: group.module.id, filter: 'all' }); },
+            Mcq.active(data.mcqRuns).find(r => r.context.route === 'ap-iteration' && r.context.routeId === 'progress')));
+          return;
+        }
         var available = group.items.length;
         var answeredCount = group.items.filter(function (it) { return answeredMcq[it.id]; }).length;
         mcqPanel.appendChild(el('div', { class: 'row-between module-row' }, [
@@ -5400,7 +5651,11 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         disabled: data.sessions.length === 0 ? 'disabled' : false,
         onClick: function () { go('sessions'); }
       }),
-      el('button', { text: 'Your understanding', onClick: function () { go('understanding'); } })
+      el('button', { text: 'Your understanding', onClick: function () {
+        go('myprogress');
+        var heading = document.getElementById('topic-progress-title');
+        heading.focus(); heading.scrollIntoView({ block: 'start' });
+      } })
     ]));
     frag.appendChild(mcqPanel);
 
@@ -5487,9 +5742,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     return cb;
   }
 
-  // My progress: the click-in flashcard view (box distribution plus the
-  // concepts missed recently). MCQ statistics live in Your understanding.
-  // Everything here is the student's own state; no bank or deck totals.
+  // Preserve the existing flashcard ladder and recent-miss practice route.
   function recentMisses() {
     return Routes.recentMisses(data.cards, ITEM_BY_ID, 10);
   }
@@ -5500,9 +5753,13 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       el('div', { class: 'row-between' }, [
         el('h2', { text: 'My progress', style: 'margin:0' }),
         el('button', { text: 'Back', onClick: function () { go('home'); } })
-      ]),
-      el('p', { class: 'muted', text: 'Where your flashcards sit on the review ladder, and the cards last marked Missed it.' })
+      ])
     ]));
+    var items = ITEMS_ALL.filter(Routes.isLiveMcq), ledger = window.Progress.answerLedger(items, data);
+    var assignment = BANK.iterationPractice ? renderApAssignment(ledger) :
+      typeof renderUnit4Progress === 'function' ? renderUnit4Progress(ledger) : null;
+    if (assignment) frag.appendChild(assignment);
+    frag.appendChild(renderTopicProgress(items, ledger));
 
     var boxes = [0, 0, 0, 0, 0];
     var graduated = 0;
@@ -5654,25 +5911,6 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     return true;
   }
 
-  function renderPacingAssessmentGuide() {
-    var target = BANK.courseConfig && BANK.courseConfig.pacingRecommendation;
-    if (!target || !target.assessmentChecklist) return null;
-    var groups = C.orderedDecks(MANIFEST).filter(function (deck) {
-      return Object.prototype.hasOwnProperty.call(target.assessmentChecklist, deck.id);
-    });
-    var complete = groups.filter(function (deck) { return target.assessmentChecklist[deck.id]; });
-    var pending = groups.filter(function (deck) { return !target.assessmentChecklist[deck.id]; });
-    var title = target.classTiming ? 'After your ' + target.classTiming : 'Class checkpoint: Topic ' + target.topic;
-    return el('aside', { class: 'notice', id: 'class-pacing-assessments', tabindex: '-1',
-      'aria-labelledby': 'class-pacing-assessments-title' }, [
-      el('h4', { id: 'class-pacing-assessments-title', text: title }),
-      complete.length ? el('p', { text: 'Mark Assessment completed for these groups only if you have actually completed their assessments:' }) : null,
-      complete.length ? el('ul', {}, complete.map(function (deck) { return el('li', { text: deck.title }); })) : null,
-      pending.length ? el('p', { text: 'Leave Assessment completed unchecked until you complete the assessment for: ' +
-        pending.map(function (deck) { return deck.title; }).join('; ') + '.' }) : null
-    ]);
-  }
-
   function renderPace(inSettings) {
     var f = frontier();
     var frag = document.createDocumentFragment();
@@ -5701,7 +5939,6 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
 
     var decksPanel = el('div', { class: 'panel' }, [
       el('h3', { text: 'Topic groups' }),
-      renderPacingAssessmentGuide(),
       el('p', { class: 'muted', text: ASSESSMENT_NOTE }),
       el('p', { class: 'muted', text: 'Unchecking stops future assessment-driven retirement. It does not restore cards that have already retired.' })
     ]);
@@ -5892,6 +6129,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
 
   function restoreFlashRun(run) {
     expireFlashRuns();
+    if (run.context.assignmentCode && assignmentProblem(run)) { view = { name: 'assignment', code: run.context.assignmentCode }; return; }
     if (run.status !== 'active' && run.status !== 'completed') { view = { name: 'home' }; return; }
     if (run.status === 'completed') {
       // A completion screen is historical, not a request for today's round.
@@ -5958,6 +6196,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   function startFlash(adhocIds, label, sessionType, routeContext, restarted) {
     var ctx = flashContext();
     ctx.routeContext = Object.assign({ label: label || null }, routeContext || {});
+    delete ctx.routeContext.assignmentCode; // The portable plan belongs to the run, not each selection record.
     var dailyRound = null;
     if (!adhocIds) {
       if (restarted) {
@@ -5978,6 +6217,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     var context = { route: route, date: adhocIds ? null : ctx.date,
       roundSessionId: dailyRound ? dailyRound.sessionId : null, label: label || null,
       pathwayId: routeContext && routeContext.pathwayId || null, ids: adhocIds ? adhocIds.slice() : [] };
+    if (routeContext && routeContext.assignmentCode) context.assignmentCode = routeContext.assignmentCode;
     var existing = FlashRuns.active(data.flashRuns, context);
     if (existing.length && !restarted) { go('flashSaved', { context: context }); return; }
     var round = adhocIds ? Flash.adHoc(data, queue, sessionType, ctx) : null;
@@ -6001,7 +6241,66 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     go('flash', next);
   }
 
+  function assignmentChild(owner) { return Mcq.find(data.mcqRuns, owner.id + ':questions'); }
+
+  function assignmentProblem(owner) {
+    return Assign.problem(Assign.decode(owner.context.assignmentCode), ITEM_BY_ID);
+  }
+
+  function assignmentControls(code, owner) {
+    var p = Assign.decode(code), child = owner && assignmentChild(owner);
+    var problem = Assign.problem(p, ITEM_BY_ID);
+    var panel = el('section', { class: 'panel assigned-practice' }, [
+      el('h3', { text: p.label }),
+      el('p', { text: p.cards.length + (p.cards.length === 1 ? ' flashcard' : ' flashcards') +
+        ', then ' + p.questions.length + (p.questions.length === 1 ? ' question' : ' questions') })
+    ]);
+    if (child && child.status === 'completed') {
+      panel.appendChild(el('p', { role: 'status', text: 'Assignment completed. Your ratings and answers remain in your progress.' }));
+    } else if (child && child.status !== 'active') {
+      panel.appendChild(el('p', { text: 'This assignment session has ended. Your recorded work is kept.' }));
+    } else if (problem) {
+      panel.appendChild(el('p', { role: 'status', text: problem + ' This exact assignment cannot continue in this copy. No items were skipped or replaced. Your recorded work is kept.' }));
+    } else {
+      var ready = owner && owner.status === 'completed';
+      var position = child ? child.view.idx + 1 : 1;
+      var title = !owner ? 'Start assigned practice' : 'Continue assigned practice \u00b7 ' +
+        (ready ? 'Question ' + position + ' of ' + p.questions.length :
+                 'Card ' + (owner.view.idx + 1) + ' of ' + p.cards.length);
+      panel.appendChild(el('button', { class: 'primary', text:title, onClick:function (event) {
+        if (!owner) {
+          if (data.flashRuns.some(r => r.context.assignmentCode === code)) { go('assignment',{code:code}); return; }
+          startFlash(p.cards.map(x=>x[0]), p.label, 'session-code', { assignmentCode:code }); focusFlash(event); return;
+        }
+        if (!ready) { restoreFlashRun(owner); render(); focusFlash(event); return; }
+        var run = assignmentChild(owner);
+        if (!run) {
+          var selected = p.questions.map(pair => ITEM_BY_ID[pair[0]]);
+          run = Mcq.create(selected, selected, { route:'ap-assigned', routeId:owner.id, sessionSize:'all' },
+            { id:owner.id + ':questions', now:new Date().toISOString(), studentId:studentId, courseId:courseId() });
+          data.mcqRuns.push(run);
+        }
+        data.flashResumeId = null;
+        resumeMcq(run); focusMcq(event);
+      } }));
+      if (child) panel.appendChild(el('button',{text:'End session',onClick:function () { endMcq(child); }}));
+    }
+    return panel;
+  }
+
+  function assignmentPreview(code) {
+    var rows = data.flashRuns.filter(r => r.context.assignmentCode === code);
+    var panel = el('div', {}, (rows.length ? rows : [null]).map(r => assignmentControls(code, r)));
+    panel.appendChild(el('button', {text:'Back to home', onClick:function () { go('home'); }}));
+    return panel;
+  }
+
   function runSessionCode(text) {
+    if (Assign && text.length <= 40000) {
+      var mixed;
+      try { mixed = Assign.decode(text); } catch (_) { /* Keep the v1 parser and error handling. */ }
+      if (mixed) { go('assignment', { code: Assign.encode(mixed) }); return; }
+    }
     var parsed = Shared.parseSessionCode(text);
     if (!parsed.ok) { toast('That session code is not readable (' + parsed.reason + ').'); return; }
     // Codes bypass due dates and the new-card cap, but never the status
@@ -6091,6 +6390,8 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   }
 
   function renderFlash() {
+    var assigned = currentFlashRun();
+    if (assigned && assigned.context.assignmentCode && assignmentProblem(assigned)) return assignmentPreview(assigned.context.assignmentCode);
     if (!flashStillToday()) return renderHome();
     // Pin the shown item and its selection reference through reveal/rating.
     // Reconcile only before displaying the next card or resuming a visit.
@@ -6293,6 +6594,11 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     view.summary[correct ? 'correct' : 'missed'] += 1;
     view.summary.total = flashRatedCount(view.summary);
     view.idx += 1; view.revealed = false; view.typed = ''; view.presented = null;
+    // Persist the last rating and the cross-day handoff in the same profile write.
+    var r = currentFlashRun();
+    if (r && r.context.assignmentCode && view.idx === r.originalQueue.length) {
+      view.name = 'flashDone'; FlashRuns.close(r, 'completed', new Date().toISOString());
+    }
     checkpointFlash();
   }
 
@@ -6305,6 +6611,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         tile(summary.correct, 'Correct'),
         tile(summary.missed, 'Missed')
       ]),
+      currentFlashRun() && currentFlashRun().context.assignmentCode ? assignmentControls(currentFlashRun().context.assignmentCode, currentFlashRun()) : null,
       summary.unknown ? el('p', { class: 'meta', text: summary.unknown + ' earlier completed cards have no recorded rating detail.' }) : null,
       el('p', { class: 'muted', style: 'margin-top:.8rem', text: (saveFailed ? 'Progress is on this page only. ' : 'Progress saved. ') + 'Cards you missed return sooner; cards you knew return later.' }),
       el('div', { class: 'btn-row' }, [
@@ -6493,77 +6800,148 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   }
 
   // -------------------------------------------------------------------------
-  // Understanding view: topic-level mastery grouped by module. No per-EK
-  // statistics anywhere (locked decision 5); focus EK statements only.
+  // Assignment completion, submitted answers and flashcard self-ratings are separate evidence.
   // -------------------------------------------------------------------------
-  function renderUnderstanding() {
-    var model = window.Progress.understandingModel(mcqItems(), data.mcqAttempts, BANK.catalog);
-    var frag = document.createDocumentFragment();
-    frag.appendChild(el('div', { class: 'panel' }, [
-      el('div', { class: 'row-between' }, [
-        el('h2', { text: 'Your understanding', style: 'margin:0' }),
-        el('button', { text: 'Back', onClick: function () { go('home'); } })
-      ]),
-      el('p', { class: 'muted', text: 'Where you stand now: each question counts by your latest try. Weak topics list the ideas to review; retaking questions and getting them right clears them.' })
-    ]));
+  function progressMetrics(pairs, compact) {
+    return el(compact ? 'span' : 'dl', { class: 'progress-metrics' + (compact ? ' compact' : '') }, pairs.map(pair =>
+      el(compact ? 'span' : 'div', { class: 'metric' }, [
+        el(compact ? 'span' : 'dt', { class: 'metric-label', text: pair[0] }),
+        el(compact ? 'strong' : 'dd', { class: 'metric-value', text: pair[1] })
+      ])));
+  }
 
-    if (!model.length) {
-      frag.appendChild(el('div', { class: 'panel' }, [
-        el('p', { class: 'muted', text: 'No question practice yet. Answer some questions and your topic results appear here.' })
-      ]));
-      return frag;
-    }
+  function fraction(n, total) { return n + ' of ' + total; }
 
-    model.forEach(function (group) {
-      var panel = el('div', { class: 'panel' }, [ el('h3', { text: group.module.title }) ]);
-      group.topics.forEach(function (t) {
-        var pct = Math.round(100 * t.correct / t.total);
-        panel.appendChild(el('div', { class: 'topic-row' }, [
-          el('div', { class: 'row-between' }, [
-            el('strong', { text: 'Topic ' + t.topicId + ': ' + t.title }),
-            el('span', { class: 'meta', text: t.correct + ' of ' + t.total + ' question' + (t.total === 1 ? '' : 's') + ' (' + pct + '%) on your latest try' })
-          ]),
-          t.focus.length ? el('div', { class: 'focus' }, [
-            el('div', { class: 'label', text: 'Focus on' })
-          ].concat(t.focus.map(function (f) {
-            return el('p', { class: 'focus-ek' }, [
-              el('code', { text: f.code }),
-              el('span', { html: ' ' + f.text })
-            ]);
-          })).concat((function () {
-            // Guided practice (window three): serve every question carrying
-            // one of this topic's focus codes. A targeted drill, so the
-            // session-size cap deliberately does not apply.
-            var codes = t.focus.map(function (f) { return f.code; });
-            var pool = window.Progress.filterByEkCodes(mcqItems(), codes);
-            if (!pool.length) return [];
-            return [el('div', { class: 'btn-row', style: 'margin-top:.5rem' }, [
-              el('button', { class: 'primary', text: 'Practice these ideas (' + pool.length + ')',
-                onClick: (function (mid, cs, p) { return function () {
-                  startMcq(p, { route: 'understanding', moduleId: mid, filter: 'all', sessionSize: 'all', ekFilter: cs });
-                }; })(group.module.id, codes, pool) })
-            ])];
-          })()).concat((function () {
-            // Targeted review recommendation (window four): pathways whose
-            // recommendEkCodes (not their broad ekCodes) meet this topic's
-            // focus codes. A suggestion only; nothing is written until the
-            // student opens one, and every pathway stays browsable from Home.
-            var focusCodes = t.focus.map(function (f) { return f.code; });
-            var recs = window.Review.pathwaysForEks(PATHWAYS, focusCodes);
-            if (!recs.length) return [];
-            return [el('div', { class: 'btn-row', style: 'margin-top:.4rem;align-items:center' }, [
-              el('span', { class: 'label', text: 'Review this idea:' })
-            ].concat(recs.map(function (p) {
-              return el('button', { text: p.id + ' · ' + p.title, onClick: (function (id) {
-                return function () { openReview(id, [id], 0); };
-              })(p.id) });
-            })))];
-          })())) : null
-        ]));
-      });
-      frag.appendChild(panel);
+  function accuracy(n, unknown, answered) {
+    if (!answered) return 'Not practiced';
+    if (unknown === answered) return 'Unavailable';
+    return fraction(n, answered - unknown) + (unknown ? ' known; ' + unknown + ' unavailable' : '');
+  }
+
+  function metricPairs(c, label) {
+    return [[label || 'Answered', fraction(c.answered, c.pool)],
+      ['First try correct', !c.answered && c.unknownVersion ? 'Unavailable' : accuracy(c.first, c.firstUnknown, c.answered)],
+      ['Latest try correct', !c.answered && c.unknownVersion ? 'Unavailable' : accuracy(c.latest, c.latestUnknown, c.answered)]];
+  }
+
+  function renderApAssignment(ledger) {
+    var spec = BANK.iterationPractice;
+    if (!spec) return null;
+    var ids = spec.sets.progress, c = window.Progress.questionCounts(ids, ledger);
+    var runs = window.Progress.assignedSet(data, window.ApIteration.route, 'progress');
+    var current = runs.find(r => r.status === 'active' && r.run);
+    var done = runs.some(r => r.status === 'completed' && r.answered === ids.length &&
+      ids.every(id => r.ids.includes(id)));
+    return el('section', { class: 'panel assignment-progress', 'aria-labelledby': 'assignment-title' }, [
+      el('div', { class: 'assignment-heading' }, [el('h3', { id: 'assignment-title', text: 'Iteration Progress Check' }),
+        el('span', { class: 'assignment-status', text: done ? 'Set completed' : current ? 'In progress' :
+          c.answered === ids.length ? 'All questions answered' : 'Full set of ' + ids.length })]),
+      progressMetrics(metricPairs(c, 'Questions answered')),
+      el('p', { class: 'meta', text: 'Counts include these Progress Check questions answered in any practice. Topic Questions are additional practice.' }),
+      current ? el('button', { text: 'Resume Progress Check · ' + fraction(current.answered, ids.length) + ' answered',
+        onClick: () => resumeMcq(current.run) }) : null
+    ]);
+  }
+
+  function topicSources(items) {
+    var names = new Map(), groups = new Map();
+    function group(id, name) { names.set(id, name); }
+    (BANK.practiceRoutes || []).forEach(route => {
+      route.objectiveIds.forEach(id => group(id, 'Initial Unit 3 practice'));
+      route.additionalObjectiveIds.forEach(id => group(id, 'Additional Unit 3 practice'));
     });
-    return frag;
+    if (BANK.focsU4Practice) BANK.focsU4Practice.groups.forEach(g => g.itemIds.forEach(id => group(id, 'Unit 4 public practice')));
+    [window.FoCSMcqGroups, BANK.focsU4Practice].forEach(spec => {
+      if (spec) spec.groups.forEach(g => g.itemIds.forEach(id => groups.set(id, g.id)));
+    });
+    var labels = { pc: 'Progress Check', tc: 'Topic Questions', teacher: 'Teacher-authored practice' };
+    var sources = new Map();
+    items.forEach(it => {
+      var name = names.get(it.id) || labels[window.Progress.sourceKind(it)] ||
+        (it.source === 'canvas' ? 'Canvas practice' : 'Other practice');
+      if (!sources.has(name)) sources.set(name, []);
+      sources.get(name).push(it);
+    });
+    return { sources: sources, groups: groups };
+  }
+
+  function focusPractice(topic, eligible) {
+    if (!topic || !topic.focus.length) return null;
+    var codes = topic.focus.map(f => f.code), pool = window.Progress.filterByEkCodes(eligible, codes);
+    var recs = window.Review.pathwaysForEks(PATHWAYS, codes);
+    return el('details', { class: 'progress-focus' }, [
+      el('summary', { text: 'Ideas to revisit' }),
+      ...topic.focus.map(f => el('p', { class: 'focus-ek' }, [el('code', { text: f.code }), el('span', { html: ' ' + f.text })])),
+      el('div', { class: 'btn-row' }, [
+        pool.length ? el('button', { text: 'Practice these ideas (' + pool.length + ')',
+          onClick: () => startMcq(pool, { route: 'understanding', moduleId: topic.moduleId, filter: 'all', sessionSize: 'all', ekFilter: codes }) }) : null,
+        ...recs.map(p => el('button', { text: p.id + ' · ' + p.title, onClick: () => openReview(p.id, [p.id], 0) }))
+      ])
+    ]);
+  }
+
+  function renderTopicProgress(items, ledger) {
+    var P = window.Progress, catalog = BANK.catalog, eligible = mcqItems(), focus = new Map(), units = new Map();
+    P.understandingModel(items, data.mcqAttempts, catalog).forEach(g => g.topics.forEach(t =>
+      focus.set(t.topicId, Object.assign({ moduleId: g.module.id }, t))));
+    var section = el('section', { class: 'panel topic-progress', 'aria-labelledby': 'topic-progress-title' }, [
+      el('h3', { id: 'topic-progress-title', tabindex: '-1', text: 'Progress by topic' }),
+      el('p', { class: 'meta', text: 'Each current question counts once across practice sessions. Accuracy is out of questions answered, not questions available.' })
+    ]);
+    var missed = new Map();
+    Object.keys(data.cards || {}).forEach(id => {
+      var state = data.cards[id], it = ITEM_BY_ID[id];
+      if (Routes.isLiveFlashcard(it) && state && state.cardId === id && Routes.lastRatingWasMiss(state))
+        missed.set(it.topic, (missed.get(it.topic) || 0) + 1);
+    });
+    var order = new Set(COURSE_SEQ.concat(catalog.topics.map(t => t.id)));
+    var byTopic = new Map(), sources = topicSources(items);
+    items.forEach(it => {
+      var topic = P.primaryTopicForItem(it, catalog);
+      if (!byTopic.has(topic)) byTopic.set(topic, []);
+      byTopic.get(topic).push(it);
+    });
+    var catalogTopics = new Map(catalog.topics.map(t => [t.id,t]));
+    order.forEach(id => {
+      var t = catalogTopics.get(id), unit = t ? t.unit : id.split('.')[0];
+      if (!units.has(unit)) units.set(unit, []);
+      units.get(unit).push(t || { id: id, title: '' });
+    });
+    units.forEach((topics, unit) => {
+      var mod = catalog.modules.find(m => m.id === 'u' + unit);
+      var group = el('details', { class: 'progress-unit', open: topics.some(t => t.id === frontier()) }, [
+        el('summary', {}, [el('strong', { text: mod && /^Unit /.test(mod.title) ? mod.title : 'Unit ' + unit }),
+          el('span', { class: 'unit-note', text: topics.length + ' topics' })])
+      ]);
+      topics.forEach(t => {
+        var rows = byTopic.get(t.id) || [], c = P.questionCounts(rows.map(i => i.id), ledger);
+        var count = missed.get(t.id) || 0;
+        var head = el('summary', {}, [el('span', { class: 'topic-name', text: t.id + '  ' + t.title }),
+          c.answered ? progressMetrics(metricPairs(c), true) : el('span', { class: 'topic-empty', text:
+            !c.pool ? 'No MCQs available' : c.unknownVersion ? 'Current-version results unavailable' : 'Not practiced · 0 of ' + c.pool + ' MCQs answered' }),
+          count ? el('span', { class: 'topic-misses', text: 'Flashcards last marked Missed it: ' + count }) : null]);
+        var detail = el('details', { class: 'progress-topic', 'data-topic': t.id }, [head]);
+        sources.sources.forEach((pool, name) => {
+          var subset = pool.filter(i => rows.includes(i));
+          if (!subset.length) return;
+          var sub = P.questionCounts(subset.map(i => i.id), ledger);
+          var skill = new Set(), practiced = new Set();
+          subset.forEach(i => { var g = sources.groups.get(i.id); if (g) { skill.add(g); if ((ledger.get(i.id) || {}).answered) practiced.add(g); } });
+          detail.appendChild(el('div', { class: 'source-result' }, [
+            el('strong', { text: name }), progressMetrics(metricPairs(sub), true),
+            skill.size ? el('span', { class: 'meta', text: 'Question groups practiced: ' + fraction(practiced.size, skill.size) + ' (' + Array.from(skill).sort().join(', ') + ')' }) : null
+          ]));
+        });
+        if (!rows.length) detail.appendChild(el('p', { class: 'meta', text: 'No current MCQs for this topic.' }));
+        if (c.unknownVersion) detail.appendChild(el('p', { class: 'meta', text: 'Older answers without a recorded question version are not included.' }));
+        detail.appendChild(el('p', { class: 'topic-recall', text: 'Flashcards last marked Missed it: ' + count + ' (self-rated)' }));
+        var ideas = focusPractice(focus.get(t.id), eligible);
+        if (ideas) detail.appendChild(ideas);
+        group.appendChild(detail);
+      });
+      section.appendChild(group);
+    });
+    return section;
   }
 
   // Public free-response practice is content only. Browsing and disclosure
@@ -6655,7 +7033,12 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     return Routes.servableMcq(run.poolIds.map(function (id) { return ITEM_BY_ID[id]; }), mcqContext());
   }
 
+  function mcqCoverageHold(run) {
+    return typeof u4CoverageHold === 'function' ? u4CoverageHold(run) : null;
+  }
+
   function savedMcqControls(run) {
+    var hold = mcqCoverageHold(run);
     var mod = moduleById(run.context.moduleId), pool = restartPool(run);
     var count = run.context.sessionSize === 'all' ? pool.length : Math.min(run.context.sessionSize, pool.length);
     var label = saveFailed ? 'Continue this session (not saved)' : 'Continue saved session';
@@ -6667,10 +7050,10 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       Mcq.active(data.mcqRuns, run.context).length > 1 ? el('p', { class: 'meta',
         text: 'Several unfinished sessions have these settings. Choose which session to keep.' }) : null,
       el('div', { class: 'btn-row' }, [
-        el('button', { class: 'primary',
+        hold ? el('span', { class: 'meta', text: hold }) : el('button', { class: 'primary',
           text: label + ' \u2014 ' + run.view.attempts.length + ' of ' + run.view.queue.length + ' answered',
           onClick: function () { resumeMcq(run); } }),
-        el('button', { text: 'Start again (' + count + ' questions)', disabled: count ? false : 'disabled',
+        hold ? null : el('button', { text: 'Start again (' + count + ' questions)', disabled: count ? false : 'disabled',
           onClick: function () {
             var c = Mcq.context(run.context); c.unansweredOnly = false;
             startMcq(restartPool(run), c, run);
@@ -6712,6 +7095,10 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       el('p', { text: 'This session is closed.' }),
       el('button', { text: 'Back to home', onClick: function () { go('home'); } })
     ]);
+    if (matches.every(r => !canKeepFocsSession(r))) return el('div', { class: 'panel' }, [
+      el('h2', { text: 'Unfinished question practice' }), ...matches.map(savedMcqControls),
+      el('button', { text: 'Back to home', onClick: function () { go('home'); } })
+    ]);
     var pool = restartPool(source), count = source.context.sessionSize === 'all' ?
       pool.length : Math.min(source.context.sessionSize, pool.length);
     var mod = moduleById(ctx.moduleId);
@@ -6726,12 +7113,17 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       text: 'Continuing an existing session leaves your unanswered-only session available.'
     }));
     matches.forEach(function (run) {
+      if (!canKeepFocsSession(run)) {
+        panel.appendChild(el('p', { class: 'meta', text: mcqCoverageHold(run) || 'This session can no longer resume. Recorded answers are kept.' })); return;
+      }
       panel.appendChild(el('div', { class: 'mcq-saved', 'data-mcq-run': run.id }, [
         el('p', { class: 'meta', text: 'Started ' + new Date(run.createdAt).toLocaleString() +
           ' | Session ' + run.id.slice(-12) }),
         el('button', { class: 'primary', text: (saveFailed ? 'Continue this session (not saved)' : 'Continue saved session') +
           ' \u2014 ' + run.view.attempts.length + ' of ' + run.view.queue.length + ' answered',
           onClick: function () {
+            run = Mcq.find(data.mcqRuns, run.id);
+            if (!canKeepFocsSession(run)) { render(); return; }
             Mcq.resolveContext(data.mcqRuns, run, new Date().toISOString());
             resumeMcq(run);
           } }),
@@ -6753,6 +7145,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
 
   function resumeMcq(run) {
     if (!run || run.status !== 'active') return;
+    if (mcqCoverageHold(run)) { go('mcqSaved', { runId: run.id }); return; }
     if (Mcq.active(data.mcqRuns, run.context).length > 1) {
       go('mcqCollision', { context: run.context, runId: run.id }); return;
     }
@@ -6850,6 +7243,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   function refreshMcqQueue() {
     var run = currentMcqRun();
     if (!run) return false;
+    if (mcqCoverageHold(run)) return true;
     if (run.context.route === 'curated-first-pass' && !Routes.curatedRunMatches(run, firstPass(run.context.routeId))) {
       if (run.status === 'active') { Mcq.close(run, 'unavailable', new Date().toISOString()); save(); }
       return true;
@@ -6866,6 +7260,12 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   }
 
   function renderMcq() {
+    var assigned = currentMcqRun();
+    if (mcqCoverageHold(assigned)) return renderSavedMcq();
+    if (assigned && assigned.context.route === 'ap-assigned') {
+      var owner = FlashRuns.find(data.flashRuns, assigned.context.routeId);
+      if (assignmentProblem(owner)) return assignmentPreview(owner.context.assignmentCode);
+    }
     refreshMcqQueue();
     var run = currentMcqRun();
     if (run && run.context.route === FoCSU4.route && !u4Captured(run)) {
@@ -6893,7 +7293,8 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     var item = ITEM_BY_ID[id];
     var panel = el('div', { class: 'panel mcq-panel' });
     var unit3Question = window.FoCSU3 && item && item.id.indexOf('FoCS-U03-P-') === 0;
-    panel.appendChild(sessionHeader('MCQ practice', view.idx, view.queue.length, function () { go('home'); }, unit3Question ? 'Question' : 'Card'));
+    var isAssigned = run && run.context.route === 'ap-assigned';
+    panel.appendChild(sessionHeader(isAssigned ? 'Assigned questions' : 'MCQ practice', view.idx, view.queue.length, function () { go('home'); }, unit3Question || isAssigned ? 'Question' : 'Card'));
     panel.appendChild(el('p', { class: 'meta session-statistics', text: 'This session: ' + view.attempts.length + ' of ' + view.queue.length + ' answered.' }));
     if (view.feedbackUnavailable) {
       var recorded = view.attempts.find(function (a) { return a.itemId === id; });
@@ -6906,8 +7307,11 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     if (unit3Question && view.idx === 0 && !view.submitted) panel.appendChild(el('p', { text: window.FoCSU3.objectiveInstruction }));
     var printedLabel = window.ApIteration && BANK.iterationPractice &&
       window.ApIteration.printedLabel(BANK.iterationPractice, item);
+    if (isAssigned && !printedLabel && /^(pc|tc)_/.test(item.deck)) printedLabel = (item.deck.startsWith('pc_') ? 'Printed PC ' : 'Printed Topic ') + item.order;
+    var creditTopic = window.Progress.primaryTopicForItem(item, BANK.catalog);
     panel.appendChild(el('div', { class: 'meta session-topic' }, [
       el('span', { class: 'chip', text: 'Topic ' + item.topic }),
+      creditTopic && creditTopic !== item.topic ? el('span', { text: 'Counts toward Topic ' + creditTopic }) : null,
       printedLabel ? el('span', { class: 'chip', text: printedLabel }) : null,
       window.Progress.sourceKind(item) === 'teacher' ? el('span', { class: 'chip', text: 'Teacher-authored practice' }) : null,
       item.category ? el('span', { class: 'chip', text: item.category }) : null
@@ -7074,6 +7478,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   }
 
   function nextMcq(event) {
+    if (mcqCoverageHold(currentMcqRun())) { render(); return; }
     refreshMcqQueue();
     if (view.queueInterrupted && view.idx + 1 >= view.queue.length) {
       view.idx += 1; view.submitted = false;
@@ -7104,8 +7509,6 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       return s.id ? s.id === view.runId : s.startedAt === view.startedAt;
     }) || null;
     var first = lastSession && lastSession.route === 'curated-first-pass' ? firstPass(lastSession.routeId) : null;
-    var written = window.ApIteration && BANK.iterationPractice
-      ? window.ApIteration.handoff(el, BANK.iterationPractice, lastSession) : null;
     return el('div', { class: 'panel' }, [
       el('h2', { text: 'MCQ practice: session complete' }),
       el('p', { text: 'You answered ' + summary.answered + ' question' + (summary.answered === 1 ? '' : 's') + ', ' + summary.correct + ' correct.' }),
@@ -7119,7 +7522,6 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       el('p', { class: 'muted', style: 'margin-top:.6rem', text: (saveFailed ? 'Your answers and confidence are on this page only. ' : 'Your answers and confidence are saved. ') + 'The error sort that turns misses into follow-up cards arrives in a later phase.' }),
       lastSession ? el('p', { class: 'muted', text: 'This session and its answers are included in Export all progress on Home. Nothing is automatically submitted to your teacher.' }) : null,
       el('div', { class: 'btn-row' }, [
-        written,
         first ? el('button', { class: 'primary', text: 'Continue to ' + first.task.title,
           onClick: function () { go('freeResponseTask', { taskId: first.task.id }); } }) : null,
         el('button', { class: 'primary', text: 'Back to home', onClick: function () { go('home'); } })
@@ -7787,6 +8189,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         statusEl.textContent = 'The older file could not be backed up on this device, so it was not imported. Your current progress is still open. Keep the original file and retry when saving works.';
         return;
       }
+      reconcileImportedMixedSets(merged);
       data = merged;
       var saved = save();
       toast(saved ? 'Progress merged.' : 'Progress merged on this page only. Export a recovery file while local saving is unavailable.');
