@@ -423,7 +423,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
 </style>
 </head>
 <body>
-  <header class="app focs-release" data-update-date="1 Dec 2026">
+  <header class="app focs-release" data-update-date="17 Dec 2026">
     <div class="brand-row">
       <h1>FoCS Review</h1>
       <div class="who" id="who"></div>
@@ -986,13 +986,15 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
       s.streak += 1;
       // Scaffold graduation: a correct answer given while the card is in
       // box 3 or higher that brings streak to 3 or more.
-      if (horizon === 'scaffold' && boxBefore >= 3 && s.streak >= 3) {
+      if ((!s.suspended || s.assessmentRetiredBy) && horizon === 'scaffold' && boxBefore >= 3 && s.streak >= 3) {
+        delete s.assessmentRetiredBy; // Performance graduation now stands on its own.
         s.suspended = true;
         s.suspendedReason = 'graduated';
       }
       var assessed = opts && (typeof opts.assessmentCompleted === 'boolean'
         ? opts.assessmentCompleted : opts.testCompleted); // legacy caller compatibility
-      if (horizon === 'course' && assessed && s.streak >= 2) {
+      if (!s.suspended && horizon === 'course' && assessed && s.streak >= 2) {
+        if (opts.assessmentDeckId) s.assessmentRetiredBy = opts.assessmentDeckId;
         s.suspended = true;
         s.suspendedReason = 'graduated';
       }
@@ -1003,6 +1005,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
       if (s.missCount >= LEECH_MISSES) {
         s.suspended = true;
         s.suspendedReason = 'leech';
+        delete s.assessmentRetiredBy;
       }
       // TODO: the hook for automatic resurfacing of misconception-tagged
       // cards after quiz misses attaches here (out of scope per spec).
@@ -1016,12 +1019,13 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
   // Milestone sweeps (spec section 8). Both return a NEW states map.
   // Assessment (legacy quiz): every scaffold card in the deck graduates for the
   // student, including cards never seen (a record is created suspended).
-  function graduateScaffolds(deckItems, states) {
+  function graduateScaffolds(deckItems, states, deckId) {
     var out = {};
     Object.keys(states || {}).forEach(function (k) { out[k] = states[k]; });
     (deckItems || []).forEach(function (it) {
-      if (it.reviewHorizon !== 'scaffold') return;
+      if (it.reviewHorizon !== 'scaffold' || (out[it.id] && out[it.id].suspended)) return;
       var s = out[it.id] ? applyClone(out[it.id]) : freshState(it.id);
+      if (deckId) s.assessmentRetiredBy = deckId;
       s.suspended = true;
       s.suspendedReason = 'graduated';
       out[it.id] = s;
@@ -1031,7 +1035,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
 
   // Assessment (legacy test): course cards graduate for the student when their
   // streak on that card is 2 or more; others stay in rotation.
-  function graduateCourseCards(deckItems, states) {
+  function graduateCourseCards(deckItems, states, deckId) {
     var out = {};
     Object.keys(states || {}).forEach(function (k) { out[k] = states[k]; });
     (deckItems || []).forEach(function (it) {
@@ -1039,6 +1043,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
       var s = out[it.id];
       if (s && !s.suspended && s.streak >= 2) {
         s = applyClone(s);
+        if (deckId) s.assessmentRetiredBy = deckId;
         s.suspended = true;
         s.suspendedReason = 'graduated';
         out[it.id] = s;
@@ -1047,16 +1052,19 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
     return out;
   }
 
-  // A copy holding exactly the nine record fields. A record saved before
+  // Preserve a retirement owner only on a currently graduated record. A record saved before
   // Release 1 has no seenVersion or recheck; both come back as null.
   function applyClone(s) {
-    return {
+    var out = {
       cardId: s.cardId, box: s.box, lastSeenAt: s.lastSeenAt,
       streak: s.streak, missCount: s.missCount,
       suspended: s.suspended, suspendedReason: s.suspendedReason,
       seenVersion: typeof s.seenVersion === 'number' ? s.seenVersion : null,
       recheck: copyRecheck(s.recheck)
     };
+    if (s.suspended === true && s.suspendedReason === 'graduated' && typeof s.assessmentRetiredBy === 'string' && s.assessmentRetiredBy)
+      out.assessmentRetiredBy = s.assessmentRetiredBy;
+    return out;
   }
 
   // Shared bucketing for the daily session and the extra round. `items`
@@ -1183,7 +1191,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
   }
 
   return {
-    VERSION: '2.1.0',
+    VERSION: '2.2.0',
     interleave,
     INTERVAL_DAYS,
     CAPS,
@@ -2307,7 +2315,7 @@ details.code-disclosure[open] summary { margin-bottom: .5rem; }
 /* FoCS release identity and visible marker; content and progress versions are separate. */
 (function (root) {
   'use strict';
-  var info = { id: '2026.12.10-topic-progress.1', releaseSequence: 10 };
+  var info = { id: '2026.12.17-reversible-assessment.1', releaseSequence: 11 };
   if (typeof module !== 'undefined' && module.exports) module.exports = info;
   else root.AppBuild = info;
   if (typeof document !== 'undefined') {
@@ -3893,6 +3901,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       frontier: ctx.defaultFrontier || null,
       deckToggles: {},    // retained legacy quiz/test flags, not the new controls
       assessmentMilestones: Assessment.snapshot({}, ctx.manifest),
+      assessmentRetirementVersion: 1,
       sessionStreak: { last: null, count: 0 },
       // itemId -> { cardId, box, lastSeenAt, streak, missCount, suspended,
       //             suspendedReason, seenVersion, recheck }
@@ -3998,17 +4007,86 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     });
   }
 
-  // Confirmed assessment status drives both sweeps. Unconfirmed migrations
-  // retain separate quiz/test effects. Unchecking never restores a card.
+  function pristineUnseen(s) {
+    return s.lastSeenAt === null && s.seenVersion == null && s.recheck == null &&
+      s.box === 1 && s.streak === 0 && s.missCount === 0;
+  }
+
+  // Classify old records once, against their OWN evidence before merging settings.
+  // The old scaffold sweep could mask a leech; never infer ownership from the
+  // graduated flag or a streak alone. Explicit practice could serve a paused card.
+  function adoptLegacyRetirements(cards, settings, reviews, sessions, manifest, items) {
+    var events = new Map(), rounds = new Map(), lastScaffoldSweep = new Map();
+    (reviews || []).forEach(function (r) {
+      if (!r || !r.cardId) return;
+      if (!events.has(r.cardId)) events.set(r.cardId, []);
+      events.get(r.cardId).push(r);
+    });
+    (sessions || []).forEach(function (s) {
+      if (!s) return;
+      rounds.set(s.id, s);
+      (s.revisions || []).forEach(function (rev) {
+        if (!rev || !rev.settings || !Number.isFinite(Date.parse(rev.createdAt))) return;
+        C.orderedDecks(manifest).forEach(function (deck) {
+          if (Assessment.effective(rev.settings, deck.id).scaffold)
+            lastScaffoldSweep.set(deck.id, Math.max(lastScaffoldSweep.get(deck.id) || 0, Date.parse(rev.createdAt)));
+        });
+      });
+    });
+    C.orderedDecks(manifest).forEach(function (deck) {
+      var effect = Assessment.effective(settings, deck.id);
+      deckItems(items, deck).forEach(function (it) {
+        var s = cards[it.id], horizon = it.reviewHorizon;
+        if (!s || s.cardId !== it.id || !s.suspended || s.suspendedReason !== 'graduated' || s.assessmentRetiredBy ||
+            it.status !== 'active' || (horizon !== 'course' && horizon !== 'scaffold')) return;
+        var history = events.get(it.id) || [], proven = false;
+        var scaffoldOn = effect.scaffold || lastScaffoldSweep.has(deck.id) &&
+          (!s.lastSeenAt || lastScaffoldSweep.get(deck.id) >= Date.parse(s.lastSeenAt));
+        if (!history.length && scaffoldOn && horizon === 'scaffold' && pristineUnseen(s)) proven = true;
+        else if (s.seenVersion === it.version && Number.isFinite(Date.parse(s.lastSeenAt)) &&
+            !s.recheck && Number.isInteger(s.streak) && Number.isInteger(s.box) && s.box >= 1 && s.box <= 4 &&
+            Number.isInteger(s.missCount) && s.missCount >= 0 && s.missCount < S.LEECH_MISSES) {
+          var last = history.filter(function (r) { return r.at === s.lastSeenAt; });
+          var e = last.length === 1 && last[0], round = e && rounds.get(e.sessionId);
+          var rev = round && (round.revisions || []).find(function (r) { return r.id === e.selectionRevisionId; });
+          var selected = rev && (rev.selected || [])[e.selectionIndex];
+          if (selected && selected.cardId === it.id && selected.cardVersion === it.version && e.cardVersion === it.version &&
+              rev.settings && round.route === e.sessionType && (round.route === 'daily' || round.route === 'extra') &&
+              !history.some(function (r) { return Date.parse(r.at) > Date.parse(s.lastSeenAt); })) {
+            if (horizon === 'course') proven = e.result === 'correct' && s.streak >= 2 &&
+              (effect.course || Assessment.effective(rev.settings, deck.id).course);
+            else proven = scaffoldOn && s.streak < 3 &&
+              (e.result === 'correct' && s.streak > 0 || e.result === 'missed' && s.streak === 0);
+          }
+        }
+        if (proven) cards[it.id] = Object.assign({}, s, { assessmentRetiredBy: deck.id });
+      });
+    });
+  }
+
+  function applyAssessmentGroup(d, deck, items) {
+    var t = Assessment.effective(d, deck.id), restored = 0;
+    var cards = deckItems(items, deck).filter(function (it) { return it.status === 'active'; });
+    if (t.scaffold) d.cards = S.graduateScaffolds(cards, d.cards, deck.id);
+    if (t.course) d.cards = S.graduateCourseCards(cards, d.cards, deck.id);
+    cards.forEach(function (it) {
+      var s = d.cards[it.id];
+      if (!s || s.assessmentRetiredBy !== deck.id || !s.suspended || s.suspendedReason !== 'graduated' || t[it.reviewHorizon]) return;
+      if (pristineUnseen(s) && !(d.flashReviews || []).some(function (r) { return r && r.cardId === it.id; })) {
+        delete d.cards[it.id]; // Absence, not a box-1 placeholder, enters the normal new-card pool.
+      } else {
+        var active = Object.assign({}, s, { suspended: false, suspendedReason: null });
+        delete active.assessmentRetiredBy;
+        d.cards[it.id] = active;
+      }
+      restored++;
+    });
+    return restored;
+  }
+
   function applyDeckToggles(d, manifest, items) {
     Assessment.ensure(d, manifest);
-    C.orderedDecks(manifest).forEach(function (deck) {
-      var t = Assessment.effective(d, deck.id);
-      if (!t.scaffold && !t.course) return;
-      var cards = deckItems(items, deck);
-      if (t.scaffold) d.cards = S.graduateScaffolds(cards, d.cards);
-      if (t.course) d.cards = S.graduateCourseCards(cards, d.cards);
-    });
+    C.orderedDecks(manifest).forEach(function (deck) { applyAssessmentGroup(d, deck, items); });
     return d;
   }
 
@@ -4024,11 +4102,21 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // Returns { data, migrated: [migrationId], legacy: [copy], log: [entry],
   //           cleanupRemoved: [cardId] }. After a migration cleanupRemoved
   // should be empty; the caller reports it if it is not.
+  function checkRetirementVersion(record) {
+    if (record.assessmentRetirementVersion != null && record.assessmentRetirementVersion !== 1)
+      throw Error('Unsupported assessment retirement data. Keep the original and use a compatible app.');
+  }
+
   function openProfile(stored, id, env) {
+    checkRetirementVersion(stored);
     applyDefaults(stored, id, env);
     var mig = Mig.migrateProfile(stored, env);
     if (mig.ran.length && env.onMigrated) env.onMigrated(stored, mig);
     var removed = cleanup(stored, env.itemById);
+    if (!stored.assessmentRetirementVersion) {
+      adoptLegacyRetirements(stored.cards, stored, stored.flashReviews, stored.flashcardSessions, env.manifest, env.items);
+      stored.assessmentRetirementVersion = 1;
+    }
     applyDeckToggles(stored, env.manifest, env.items);
     return { data: stored, migrated: mig.ran, legacy: mig.legacy, log: mig.log, cleanupRemoved: removed };
   }
@@ -4052,6 +4140,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       schemaVersion: ctx.schemaVersion,
       manifestVersion: ctx.manifestVersion || null,
       state: Object.keys(d.cards).map(function (k) { return d.cards[k]; }),
+      assessmentRetirementVersion: 1,
       coveredThrough: ctx.coveredThrough,
       deckToggles: d.deckToggles,
       assessmentMilestones: Assessment.snapshot(d, ctx.manifest),
@@ -4112,6 +4201,10 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         importedCards[s.cardId] = S.normalizeState(s);
       }
     });
+    if (!p.assessmentRetirementVersion) {
+      adoptLegacyRetirements(importedCards, Object.assign({}, p.currentSettings, p), p.reviews,
+        p.flashcardSessions, ctx.manifest, ctx.items);
+    }
     d.cards = Shared.mergeFlashcardState(d.cards, importedCards);
 
     var oldAttempts = d.mcqAttempts.length, oldSessions = d.sessions.length;
@@ -4200,6 +4293,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // Returns { migrated: [migrationId], legacy: [copy], log: [entry], counts }.
   function importProgress(d, p, env) {
     Records.validate(p, { courseId: env.courseId, studentId: d.studentId });
+    checkRetirementVersion(p);
     if (root.ApAssignments) root.ApAssignments.checkLinks(p.flashRuns, p.mcqRuns, d.flashRuns);
     Records.conflicts(d.flashReviews, p.reviews, 'review', function (r) { return r.id; });
     Records.conflicts(d.mcqAttempts, p.mcqAttempts, 'answer', function (r) { return r.id || (r.itemId && r.ts ? r.itemId + ':' + r.ts : null); });
@@ -4249,6 +4343,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     cleanup,
     deckItems,
     applyDeckToggles,
+    applyAssessmentGroup,
     openProfile,
     progressPayload,
     mergeProgress,
@@ -4648,6 +4743,9 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   var device = null;     // { deviceId, reviewSeq }, see DEVICE_KEY
   var privateDevice = false; // recovery identity not yet published to storage
   var saveFailed = false;
+  // Last profile bytes loaded or written by this page, not a revision timestamp.
+  var durableProfile = null;
+  var assessmentConflict = false;
   var recoveryNotice = null;
   // "Not now" on the cohort offer hides it until the next time the app opens,
   // for the student who answered: student id -> true. Kept in memory only.
@@ -4684,7 +4782,11 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     try {
       studentId = window.Store.getStrict(STUDENT_PTR);
       openDevice();
-      if (studentId) data = loadData(studentId);
+      if (studentId) {
+        var opened = loadData(studentId);
+        data = opened.data;
+        durableProfile = opened.durable;
+      }
     } catch (err) {
       appEl.replaceChildren(el('div', { class: 'panel' }, [
         el('h2', { role: 'alert', text: 'Saved progress could not be opened.' }),
@@ -4826,7 +4928,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // Pacing (frontier amendment): the student sets "Covered through" over
   // courseSequence, which gates release and releaseAfter. The manifest's
   // currentTopic is only the default frontier for fresh state. Per-deck
-  // quizDone/testDone are student toggles running the graduation sweeps;
+  // quizDone/testDone are legacy inputs to the assessment rules;
   // the manifest flags no longer gate anything.
   // -------------------------------------------------------------------------
   function frontier() {
@@ -4840,15 +4942,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     return Prof.deckItems(ITEMS_ALL, deck);
   }
 
-  // Idempotent at load and on toggle changes: quiz graduates the deck's
-  // scaffold cards; test graduates course cards with streak 2 or more.
-  // Performance graduation stays primary, and nothing here ever
-  // un-graduates a card.
-  function applyDeckToggles() {
-    if (!data) return;
-    Prof.applyDeckToggles(data, MANIFEST, ITEMS_ALL);
-    save();
-  }
+
 
   // -------------------------------------------------------------------------
   // Storage (namespaced per student so one device can host several ids)
@@ -4893,8 +4987,9 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // survive smaller banks for live reconciliation), then the
   // milestone sweeps. The caller saves.
   function loadData(id) {
-    var parsed = readStoredProfile(id);
-    if (parsed === null) return freshData(id);
+    var durable = { key: dataKey(id), text: window.Store.getStrict(dataKey(id)) };
+    var parsed = parseStoredProfile(id, durable.text);
+    if (parsed === null) return { data: freshData(id), durable: durable };
     var opened = Prof.openProfile(parsed, id, {
       courseResource: FREE_RESPONSE,
       defaultFrontier: MANIFEST.currentTopic || null,
@@ -4912,6 +5007,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       onMigrated: function (d, mig) {
         storeLegacy(id, mig.legacy);
         window.Store.setJSON(dataKey(id), d);
+        durable.text = JSON.stringify(d);
       }
     });
     // After a migration the cleanup should have no malformed records to delete.
@@ -4921,11 +5017,14 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         opened.cleanupRemoved.join(', ') + '. The legacy copy on this device still holds them.');
     }
     reconcileImportedMixedSets(opened.data);
-    return opened.data;
+    return { data: opened.data, durable: durable };
   }
 
   function readStoredProfile(id) {
-    var raw = window.Store.getStrict(dataKey(id));
+    return parseStoredProfile(id, window.Store.getStrict(dataKey(id)));
+  }
+
+  function parseStoredProfile(id, raw) {
     if (raw === null) return null;
     var parsed = JSON.parse(raw);
     if (!Prof.isStored(parsed)) throw new Error('Saved profile is not an object');
@@ -4934,18 +5033,42 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     return parsed;
   }
 
-  function save() {
-    if (!data) return false;
-    // Do not replace a stored profile we cannot read. This is not a tab lock:
-    // a successful read followed by a write remains nontransactional.
-    try { readStoredProfile(studentId); } catch (err) { savingFailed(); return false; }
-    data.updatedAt = new Date().toISOString();
+  function save() { return persistProfile(data); }
+
+  function conflictingAssessmentSave() {
+    assessmentConflict = true;
+    savingFailed();
+    return false;
+  }
+
+  function persistProfile(profile, expectedText) {
+    if (!profile) return false;
+    if (assessmentConflict) return false;
+    var key = dataKey(studentId), staged = expectedText !== undefined;
+    try {
+      var current = window.Store.getStrict(key);
+      parseStoredProfile(studentId, current);
+      // A recovery export also calls save() to record its download request.
+      // Never let that bookkeeping or a retry overwrite another tab's work.
+      if ((staged && (current !== expectedText || window.Store.getStrict(STUDENT_PTR) !== studentId)) ||
+          (saveFailed && durableProfile && durableProfile.key === key && current !== durableProfile.text))
+        return conflictingAssessmentSave();
+    } catch (err) { savingFailed(); return false; }
+    profile.updatedAt = new Date().toISOString();
     // Keep the bank stamp current so exports reflect the loaded bank.
-    data.bankVersion = BANK.bankVersion;
-    data.schemaVersion = BANK.schemaVersion;
+    profile.bankVersion = BANK.bankVersion;
+    profile.schemaVersion = BANK.schemaVersion;
     var ok = storeDevice();
     try { window.Store.set(STUDENT_PTR, studentId); } catch (err) { ok = false; }
-    try { window.Store.setJSON(dataKey(studentId), data); } catch (err) { ok = false; }
+    // A settings edit is staged: don't commit it after a failed prerequisite write.
+    if (ok || !staged) {
+      try {
+        var text = JSON.stringify(profile);
+        if (staged && window.Store.getStrict(key) !== expectedText) return conflictingAssessmentSave();
+        window.Store.set(key, text);
+        durableProfile = { key: key, text: text };
+      } catch (err) { ok = false; }
+    }
     saveFailed = !ok;
     showSaveNotice();
     return ok;
@@ -4967,14 +5090,17 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         el('p', { text: 'Export all progress includes the latest recoverable work on this page, including unfinished practice. Check the downloaded file before closing.' }),
         el('div', { class: 'btn-row' }, [
           el('button', { id: 'recovery-export', text: 'Export all progress', onClick: exportProgress }),
-          el('button', { text: 'Try saving again', onClick: function () {
+          el('button', { id: 'recovery-retry', text: 'Try saving again', onClick: function () {
             if (save()) { render(); if (!saveFailed) toast('Progress saved on this device.'); }
           } })
-        ])
+        ]),
+        el('p', { id: 'recovery-conflict', text: 'Another copy changed the saved profile. Export this tab and check that the backup exists. Reopen the saved profile in one tab and import the backup. If both copies changed the same session, import keeps one version. To see this tab’s draft separately, open the app in a separate browser profile with the same student ID and import the backup there.' })
       ]);
       appEl.parentNode.insertBefore(recoveryNotice, appEl);
     }
     recoveryNotice.hidden = !saveFailed;
+    document.getElementById('recovery-conflict').hidden = !assessmentConflict;
+    document.getElementById('recovery-retry').hidden = assessmentConflict;
     document.getElementById('recovery-export').disabled = !data;
   }
 
@@ -5136,7 +5262,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     function destination(label, name, selected, accessibleName) {
       return el('button', { text: label, class: 'nav-button', 'aria-label': accessibleName || label,
         'aria-current': selected ? 'page' : null, onClick: function (event) {
-          if (!checkpointForUpdate()) return;
+          if (!(name === 'manage' ? checkpointForSettings() : checkpointForUpdate())) return;
           go(name);
           if (event.detail === 0) {
             var heading = appEl.querySelector('h2');
@@ -5274,7 +5400,8 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         // Do not abandon the current profile if either target write fails.
         // loadData has already protected any required migration legacy copy.
         try {
-          window.Store.setJSON(dataKey(id), opened);
+          window.Store.setJSON(dataKey(id), opened.data);
+          opened.durable.text = JSON.stringify(opened.data);
           window.Store.set(STUDENT_PTR, id);
         } catch (err) {
           savingFailed();
@@ -5283,7 +5410,8 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         }
       }
       studentId = id;
-      data = opened;
+      data = opened.data;
+      durableProfile = opened.durable;
       save();
       if (switching) toast('Switched to student ' + id + '.');
       go('home');
@@ -5861,9 +5989,9 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
   // (course_substitutions in build.py, from the "wording" object in the
   // course config). {deck} stands for the deck title.
   var PACE_NOTE = 'Set Covered through to the last lesson you have finished. Cards for a lesson appear when you reach that lesson. Moving it back never removes credit for cards you have graduated.';
-  var ASSESSMENT_NOTE = 'Check this after completing the assessment for this topic group. Some cards leave regular review; foundational cards continue returning.';
+  var ASSESSMENT_NOTE = 'Check a unit after you take its assessment. Uncheck it to bring flashcards retired by that setting back into regular review.';
   var ASSESSMENT_LABEL = 'Assessment completed';
-  var ASSESSMENT_CONFIRM = 'Mark the assessment completed for {deck}? Scaffold cards, including unseen cards, leave regular review. Course cards leave after two consecutive Correct ratings. Unchecking later does not restore retired cards.';
+
 
   // The cohort coverage floor (Release 1): a one-time offer a course may ship
   // (courseConfig.cohortFloor with its wording in courseConfig.cohortFloorOffer;
@@ -5939,8 +6067,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
 
     var decksPanel = el('div', { class: 'panel' }, [
       el('h3', { text: 'Topic groups' }),
-      el('p', { class: 'muted', text: ASSESSMENT_NOTE }),
-      el('p', { class: 'muted', text: 'Unchecking stops future assessment-driven retirement. It does not restore cards that have already retired.' })
+      el('p', { class: 'muted', text: ASSESSMENT_NOTE })
     ]);
     var milestones = Assessment.ensure(data, MANIFEST);
     var fIdx = COURSE_SEQ.indexOf(f);
@@ -5950,7 +6077,40 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
         return COURSE_SEQ.indexOf(t) <= fIdx;
       });
       var milestone = milestones[deck.id];
-      var control = checkbox(milestone.completed === true, function (on) { setAssessment(deck, on); });
+      var status = el('div', { class: 'meta', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+      function change(on) {
+        var before = data;
+        var result = setAssessment(deck, on);
+        // Another tab may also have changed coverage or other checkboxes.
+        // Refresh their controls without losing focus or the live announcement.
+        if (before !== data) {
+          render();
+          var updatedRow = appEl.querySelector('[data-assessment-group="' + deck.id + '"]');
+          updatedRow.querySelector('input').focus({ preventScroll: true });
+          updatedRow.querySelector('[role="status"]').textContent = assessmentMessage(on, result);
+          return;
+        }
+        if (result === null) {
+          // A failed earlier import may have left newer, recoverable work in memory.
+          // Reflect the durable checkbox when readable without discarding that work.
+          var previous = milestone;
+          try {
+            var stored = readStoredProfile(studentId);
+            if (stored) previous = Assessment.snapshot(stored, MANIFEST)[deck.id];
+          } catch (_) { /* Failed read: leave the last known value on screen. */ }
+          control.checked = previous.completed === true;
+          control.indeterminate = previous.needsConfirmation;
+        } else {
+          milestone = data.assessmentMilestones[deck.id];
+          control.checked = on;
+          control.indeterminate = false;
+          control.removeAttribute('aria-describedby');
+          if (pending) pending.remove();
+        }
+        status.textContent = assessmentMessage(on, result);
+        control.focus({ preventScroll: true });
+      }
+      var control = checkbox(milestone.completed === true, change), pending;
       control.indeterminate = milestone.needsConfirmation;
       control.setAttribute('aria-label', ASSESSMENT_LABEL + ': ' + deck.title);
       var row = el('div', { class: 'module-row', 'data-assessment-group': deck.id }, [
@@ -5960,16 +6120,18 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
           : 'Not yet released' }),
         el('label', { class: 'inline-toggle' }, [
           control, document.createTextNode(' ' + ASSESSMENT_LABEL)
-        ])
+        ]), status
       ]);
       if (milestone.needsConfirmation) {
+        pending = el('div');
         var effects = Assessment.effective(data, deck.id);
         var noteId = 'assessment-confirm-' + deck.id;
         control.setAttribute('aria-describedby', noteId);
-        row.appendChild(el('p', { id: noteId, class: 'notice', text: 'Needs confirmation. Previous settings remain in use: ' +
+        pending.appendChild(el('p', { id: noteId, class: 'notice', text: 'Needs confirmation. Previous settings remain in use: ' +
           (effects.scaffold ? 'scaffold retirement on' : 'scaffold retirement off') + ', ' +
           (effects.course ? 'course retirement after two Correct ratings on.' : 'course retirement off.') }));
-        row.appendChild(el('button', { text: 'Confirm not completed', onClick: function () { setAssessment(deck, false); } }));
+        pending.appendChild(el('button', { text: 'Confirm not completed', onClick: function () { change(false); } }));
+        row.appendChild(pending);
       }
       decksPanel.appendChild(row);
     });
@@ -5977,20 +6139,64 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     return frag;
   }
 
-  // Turning a toggle on runs the sweep now (and idempotently at every load);
-  // turning it off only stops future sweeps and the streak-2 rule. Nothing
-  // ever un-graduates a card.
-  function setAssessment(deck, on) {
-    if (on) {
-      var label = ASSESSMENT_CONFIRM
-        .replace('{deck}', function () { return deck.title; });
-      if (!window.confirm(label)) { render(); return; }
+  function assessmentMessage(on, restored) {
+    if (restored === null) return assessmentConflict ?
+      'Change not saved. Follow the backup and recovery steps above, then change this checkbox again.' :
+      'Change not saved. Keep this page open. Once saving works again, change this checkbox again.';
+    return on ? '' : restored + (restored === 1 ? ' flashcard restored' : ' flashcards restored') + ' to regular review.';
+  }
+
+  function readAssessmentBase() {
+    if (assessmentConflict) return null;
+    var key = dataKey(studentId), raw, stored;
+    try {
+      raw = window.Store.getStrict(key);
+      stored = parseStoredProfile(studentId, raw);
+      if (window.Store.getStrict(STUDENT_PTR) !== studentId || !durableProfile || durableProfile.key !== key) {
+        conflictingAssessmentSave(); return null;
+      }
+    } catch (err) { savingFailed(); return null; }
+    if (raw !== durableProfile.text) {
+      // Rebase only a clean page, on the same intact profile and content contract.
+      // Otherwise leave BOTH copies alone so local-only work can be exported.
+      if (JSON.stringify(data) !== durableProfile.text || !stored || stored.studentId !== studentId ||
+          stored.createdAt !== data.createdAt || stored.bankId !== BANK.bankId || stored.bankVersion !== BANK.bankVersion ||
+          stored.progressVersion !== data.progressVersion || stored.schemaVersion !== BANK.schemaVersion ||
+          stored.assessmentRetirementVersion !== 1 || !Prof.isStored(stored.cards) ||
+          !Prof.isStored(stored.assessmentMilestones) || !Array.isArray(stored.flashReviews)) {
+        conflictingAssessmentSave(); return null;
+      }
+      data = stored;
+      durableProfile = { key: key, text: raw };
     }
-    Assessment.edit(data, deck.id, on, flashContext());
-    if (on) applyDeckToggles();
-    data.settingsUpdatedAt = new Date().toISOString();
-    save();
-    render();
+    return { text: raw };
+  }
+
+  function checkpointForSettings() {
+    // A navigation checkpoint must not overwrite the newer work before the
+    // student even reaches the checkbox. Inputs already checkpoint on change.
+    var before = data, base = readAssessmentBase();
+    if (!base) return false;
+    if (before !== data) return true;
+    if (view.name === 'flash' || view.name === 'flashDone') checkpointFlash(false);
+    return persistProfile(data, base.text);
+  }
+
+  function setAssessment(deck, on) {
+    var base = readAssessmentBase();
+    if (!base) return null;
+    // Stage the milestone and its scheduling effects in the same profile write.
+    var ctx = flashContext(), candidate = Object.assign({}, data, {
+      cards: Object.assign({}, data.cards), assessmentMilestones: Object.assign({}, data.assessmentMilestones),
+      settingsUpdatedAt: ctx.now
+    });
+    var latest = Assessment.snapshot(data, MANIFEST)[deck.id];
+    if (latest.completed === on && !latest.needsConfirmation) return 0;
+    Assessment.edit(candidate, deck.id, on, ctx);
+    var restored = Prof.applyAssessmentGroup(candidate, deck, ITEMS_ALL);
+    if (!persistProfile(candidate, base.text)) return null;
+    Object.assign(data, candidate);
+    return restored;
   }
 
   // -------------------------------------------------------------------------
@@ -6534,6 +6740,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
     var now = new Date().toISOString();
     var cardVersion = window.Progress.itemVersion(item);
     data.cards[id] = S.applyAnswer(prior, correct, item.reviewHorizon, now, {
+      assessmentDeckId: deck.id,
       assessmentCompleted: Assessment.effective(shown.settings, deck.id).course,
       cardVersion: cardVersion
     });
@@ -8220,6 +8427,7 @@ window.FoCSMcqGroups = {"formatVersion":1,"moduleId":"u3","groups":[{"id":"O1","
       return;
     }
     data = fresh;
+    durableProfile = { key: dataKey(studentId), text: JSON.stringify(fresh) };
     toast('Progress reset.');
     go('home');
   }

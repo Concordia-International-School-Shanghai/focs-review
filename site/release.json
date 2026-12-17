@@ -1,10 +1,10 @@
 {
   "bankVersion": "2026.12.01",
-  "build": "2026.12.10-topic-progress.1",
+  "build": "2026.12.17-reversible-assessment.1",
   "course": "focs",
   "formatVersion": 1,
-  "htmlSha256": "6978d143401d360189792057443429001dbb3f1121b392fdc7dea6b6d9203a6f",
-  "offlineZip": "offline/2026.12.10-topic-progress.1/focs-review.zip",
-  "offlineZipSha256": "d506b4999f84f268856f85923f8d5ef3eea5cb623add499907945e8a0a0569cd",
-  "releaseSequence": 10
+  "htmlSha256": "c7c3204d3cc9330bd679c3ae8af664ceaf6ac938ab23ab0538640fd32804982f",
+  "offlineZip": "offline/2026.12.17-reversible-assessment.1/focs-review.zip",
+  "offlineZipSha256": "3ecb259af5a964c2ebdd4918adc213d5025ea1902c0d9994325c2d586bd5c0ee",
+  "releaseSequence": 11
 }
