@@ -1,7 +1,7 @@
 # FoCS Review
 
 Student-artifact publishing repository, not the maintained engine source.
-Prepared build: `2026.12.10-topic-progress.1`. Intended project URL: https://concordia-international-school-shanghai.github.io/focs-review/.
+Prepared build: `2026.12.17-reversible-assessment.1`. Intended project URL: https://concordia-international-school-shanghai.github.io/focs-review/.
 
 The hosted index and the named HTML inside its offline ZIP are byte-identical.
 See [update and backup guidance](site/UPDATE.txt). There is no cloud progress sync.
